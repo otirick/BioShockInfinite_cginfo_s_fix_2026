@@ -21,6 +21,7 @@ namespace bsi_installer
         private Button bSound;
         private LinkLabel linkLabel2;
 
+        // Включены WorldTextures5.tfc и WorldTextures6.tfc для текстур главного меню Steam-версии 2026
         public static string[] tfcs = new string[]
         {
             "WorldTextures0.tfc",
@@ -30,7 +31,9 @@ namespace bsi_installer
             "WorldTextures4.tfc",
             "CharTextures0.tfc",
             "CharTextures1.tfc",
-            "Textures.tfc"
+            "Textures.tfc",
+            "WorldTextures5.tfc",
+            "WorldTextures6.tfc"
         };
 
         public static string[] tfcs_b = new string[]

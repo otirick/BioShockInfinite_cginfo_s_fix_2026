@@ -25,14 +25,24 @@ if (Test-Path -LiteralPath $xentry) {
     Write-Host "[1/5] xxx\XEntry_p.xxx уже отсутствует (ОК)" -ForegroundColor Gray
 }
 
-# 2. Обновляем смещение записи #836 в patch.bin (1580560853 -> 1682589443)
+# 2. Обновляем смещение записи #836 (1580560853 -> 1682589443) и добавляем 6 перенесённых вывесок главного меню (WorldTextures2/3/5/6.tfc)
+$menuAdds = @(
+    @{ SrcIdx = 68;  DstTi = [byte]9; DstOff = [int]29846510;   Len = [int]1759834 },
+    @{ SrcIdx = 70;  DstTi = [byte]2; DstOff = [int]1688134232; Len = [int]1419347 },
+    @{ SrcIdx = 595; DstTi = [byte]8; DstOff = [int]42882456;   Len = [int]1938485 },
+    @{ SrcIdx = 769; DstTi = [byte]2; DstOff = [int]1674469738; Len = [int]2254694 },
+    @{ SrcIdx = 789; DstTi = [byte]9; DstOff = [int]31606344;   Len = [int]494171  },
+    @{ SrcIdx = 790; DstTi = [byte]3; DstOff = [int]1786669222; Len = [int]1845974 }
+)
+
 $entryOffset = 4 + 836 * 9
+$needAppendMenu = $false
 $fs = [System.IO.File]::Open($patchBin, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
 try {
     $br = New-Object System.IO.BinaryReader($fs)
     $count = $br.ReadInt32()
-    if ($count -ne 867) {
-        throw "Неожиданное количество записей в patch.bin: $count (ожидалось 867)"
+    if ($count -ne 867 -and $count -ne 873) {
+        throw "Неожиданное количество записей в patch.bin: $count (ожидалось 867 или 873)"
     }
     $fs.Seek($entryOffset, [System.IO.SeekOrigin]::Begin) | Out-Null
     $tfcIdx = $br.ReadByte()
@@ -43,19 +53,100 @@ try {
         throw "Неожиданная запись #836 в patch.bin: tfcIdx=$tfcIdx, len=$len"
     }
 
-    if ($off -eq 1682589443) {
-        Write-Host "[2/5] patch.bin уже пропатчен (ОК)" -ForegroundColor Gray
-    } elseif ($off -eq 1580560853) {
+    if ($off -eq 1580560853) {
         $fs.Seek($entryOffset + 5, [System.IO.SeekOrigin]::Begin) | Out-Null
         $bw = New-Object System.IO.BinaryWriter($fs)
         $bw.Write([int]1682589443)
         $bw.Flush()
-        Write-Host "[2/5] patch.bin успешно обновлён (запись #836 перенесена на 1682589443)" -ForegroundColor Green
-    } else {
+        Write-Host "[2/5] Запись #836 в patch.bin перенесена на 1682589443" -ForegroundColor Green
+    } elseif ($off -ne 1682589443) {
         throw "Неожиданное смещение записи #836 в patch.bin: $off"
+    }
+
+    if ($count -eq 867) {
+        $needAppendMenu = $true
+    } else {
+        Write-Host "[2/5] patch.bin уже обновлён (873 записи, включая 6 вывесок главного меню, ОК)" -ForegroundColor Gray
     }
 } finally {
     $fs.Dispose()
+}
+
+if ($needAppendMenu) {
+    Write-Host "[2/5] Добавляем 6 русских вывесок главного меню в patch.bin (подождите пару секунд)..." -ForegroundColor Cyan
+    $tmpMain = $patchBin + ".tmp"
+    if (Test-Path -LiteralPath $tmpMain) { Remove-Item -LiteralPath $tmpMain -Force }
+
+    $fsIn = [System.IO.File]::OpenRead($patchBin)
+    $fsOut = [System.IO.File]::Open($tmpMain, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+    try {
+        $brM = New-Object System.IO.BinaryReader($fsIn)
+        $bwM = New-Object System.IO.BinaryWriter($fsOut)
+        $origCnt = $brM.ReadInt32()
+        $origTi  = New-Object byte[] $origCnt
+        $origLen = New-Object int[] $origCnt
+        $origOff = New-Object int[] $origCnt
+        $dataPos = New-Object long[] $origCnt
+        [long]$hdrEnd = 4 + $origCnt * 9
+        [long]$curPos = $hdrEnd
+        for ($i = 0; $i -lt $origCnt; $i++) {
+            $origTi[$i]  = $brM.ReadByte()
+            $origLen[$i] = $brM.ReadInt32()
+            $origOff[$i] = $brM.ReadInt32()
+            $dataPos[$i] = $curPos
+            $curPos += $origLen[$i]
+        }
+
+        foreach ($m in $menuAdds) {
+            if ($origLen[$m.SrcIdx] -ne $m.Len) {
+                throw "Несовпадение длины записи #$($m.SrcIdx) в patch.bin (ожидалось $($m.Len), найдено $($origLen[$m.SrcIdx]))"
+            }
+        }
+
+        # Записываем новый заголовок (867 + 6 = 873 записей)
+        $bwM.Write([int]($origCnt + $menuAdds.Count))
+        for ($i = 0; $i -lt $origCnt; $i++) {
+            $bwM.Write([byte]$origTi[$i])
+            $bwM.Write([int]$origLen[$i])
+            $bwM.Write([int]$origOff[$i])
+        }
+        foreach ($m in $menuAdds) {
+            $bwM.Write([byte]$m.DstTi)
+            $bwM.Write([int]$m.Len)
+            $bwM.Write([int]$m.DstOff)
+        }
+        $bwM.Flush()
+
+        # Потоково копируем все оригинальные данные
+        $fsIn.Seek($hdrEnd, [System.IO.SeekOrigin]::Begin) | Out-Null
+        $bufM = New-Object byte[] (8 * 1024 * 1024)
+        while ($true) {
+            $read = $fsIn.Read($bufM, 0, $bufM.Length)
+            if ($read -le 0) { break }
+            $fsOut.Write($bufM, 0, $read)
+        }
+
+        # Дописываем 6 блоков вывесок главного меню из исходных записей
+        foreach ($m in $menuAdds) {
+            $fsIn.Seek($dataPos[$m.SrcIdx], [System.IO.SeekOrigin]::Begin) | Out-Null
+            $rem = $m.Len
+            while ($rem -gt 0) {
+                $toRead = [Math]::Min($bufM.Length, $rem)
+                $read = $fsIn.Read($bufM, 0, $toRead)
+                if ($read -le 0) { throw "Неожиданный конец patch.bin на записи #$($m.SrcIdx)" }
+                $fsOut.Write($bufM, 0, $read)
+                $rem -= $read
+            }
+        }
+        $fsOut.Flush()
+    } finally {
+        $fsIn.Dispose()
+        $fsOut.Dispose()
+    }
+
+    Remove-Item -LiteralPath $patchBin -Force
+    Move-Item -LiteralPath $tmpMain -Destination $patchBin -Force
+    Write-Host "[2/5] patch.bin успешно обновлён (873 записи: фикс #836 + 6 вывесок главного меню)" -ForegroundColor Green
 }
 
 # 3. Копируем исправленные S_Fink_Lockup_Geo.xxx и S_Fink_Lockup_Geo2.xxx
@@ -178,14 +269,14 @@ if (-not (Test-Path -LiteralPath $patchCBin)) {
     }
 }
 
-# 5. Обновляем bsi_installer.exe (добавлена поддержка WorldTextures5_dlcc.tfc и WorldTextures6_dlcc.tfc)
+# 5. Обновляем bsi_installer.exe (добавлена поддержка WorldTextures5/6.tfc и WorldTextures5/6_dlcc.tfc)
 $srcExe = Join-Path $fixedBin "bsi_installer.exe"
 $dstExe = Join-Path $baseDir "bsi_installer.exe"
 if (-not (Test-Path -LiteralPath $srcExe)) {
     throw "Не найден обновлённый bsi_installer.exe: $srcExe"
 }
 Copy-Item -LiteralPath $srcExe -Destination $dstExe -Force
-Write-Host "[5/5] Обновлён bsi_installer.exe (поддержка WorldTextures5_dlcc.tfc и WorldTextures6_dlcc.tfc)" -ForegroundColor Green
+Write-Host "[5/5] Обновлён bsi_installer.exe (поддержка WorldTextures5/6.tfc и WorldTextures5/6_dlcc.tfc)" -ForegroundColor Green
 
 Write-Host ""
 Write-Host "Готово! Все исправления применены." -ForegroundColor Cyan
